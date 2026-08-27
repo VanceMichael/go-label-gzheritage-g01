@@ -61,7 +61,15 @@ func (s *Store) TransitionLoan(ctx context.Context, tx *sql.Tx, tenantID, id str
 }
 func (s *Store) LoanHasUnclosedIncidents(ctx context.Context, tx *sql.Tx, tenantID, loanID string) (bool, error) {
 	var n int
-	err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM incidents i JOIN loan_items li ON li.artifact_id=i.artifact_id WHERE li.loan_id=? AND i.state<>?", loanID, domain.IncidentClosed).Scan(&n)
+	// Scope incidents to the loan's own tenant: an incident recorded against the
+	// same artifact by a different (external) venue/tenant is not an open
+	// problem of this loan and must not block the return. The loan_id join
+	// already binds us to loan_items; additionally constraining both sides to
+	// the tenant keeps foreign records out of the count.
+	err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM incidents i
+JOIN loan_items li ON li.artifact_id=i.artifact_id
+JOIN loan_requests lr ON lr.id=li.loan_id
+WHERE lr.id=? AND lr.tenant_id=? AND i.tenant_id=? AND i.state<>?`, loanID, tenantID, tenantID, domain.IncidentClosed).Scan(&n)
 	return n > 0, err
 }
 func (s *Store) UpsertIdempotency(ctx context.Context, tx *sql.Tx, tenantID, operation, key, response string, now time.Time) (bool, error) {

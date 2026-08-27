@@ -2,8 +2,10 @@ package loan_test
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"github.com/VanceMichael/gzheritage/internal/domain"
+	"github.com/VanceMichael/gzheritage/internal/id"
 	"github.com/VanceMichael/gzheritage/internal/loan"
 	"github.com/VanceMichael/gzheritage/internal/testsupport"
 	"testing"
@@ -103,5 +105,32 @@ func TestLoanStateMachineRejectsReturningRequestedLoan(t *testing.T) {
 	_, err := svc.Return(context.Background(), f.Tenant.ID, l.ID, f.User.ID, "return")
 	if !errors.Is(err, domain.ErrState) {
 		t.Fatalf("requested return err=%v", err)
+	}
+}
+func TestLoanReturnIgnoresForeignTenantArtifactIncident(t *testing.T) {
+	f := testsupport.New(t)
+	a := f.Artifact(t, "received")
+	l := f.Loan(t, []domain.Artifact{a})
+	if _, err := f.Store.Exec(context.Background(), "UPDATE loan_requests SET state='received' WHERE id=?", l.ID); err != nil {
+		t.Fatal(err)
+	}
+	// Same artifact_id, but opened by a different (external) museum/tenant.
+	foreign := domain.Tenant{ID: id.New(), Name: "Provincial Museum", Timezone: "Asia/Shanghai", CreatedAt: f.Store.Now()}
+	if err := f.Store.WithTx(context.Background(), func(ctx context.Context, tx *sql.Tx) error {
+		return f.Store.InsertTenant(ctx, tx, foreign)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	inc := domain.Incident{ID: "foreign-damage", TenantID: foreign.ID, ArtifactID: a.ID, Kind: "damage", Severity: "high", State: domain.IncidentOpen, Description: "external scratch", OpenedBy: id.New(), Version: 1, CreatedAt: f.Store.Now()}
+	if err := f.Store.InsertIncident(context.Background(), inc); err != nil {
+		t.Fatal(err)
+	}
+	svc := loan.New(f.Store)
+	got, err := svc.Return(context.Background(), f.Tenant.ID, l.ID, f.User.ID, "return")
+	if err != nil {
+		t.Fatalf("foreign incident blocked return: %v", err)
+	}
+	if got.State != domain.LoanReturning {
+		t.Fatalf("state=%s", got.State)
 	}
 }

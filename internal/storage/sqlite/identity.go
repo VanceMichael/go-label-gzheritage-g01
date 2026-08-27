@@ -21,7 +21,10 @@ func (s *Store) FindUserByEmail(ctx context.Context, tenantID, email string) (do
 	var u domain.User
 	var role, hash string
 	var active int
-	err := s.QueryRow(ctx, "SELECT id,tenant_id,email,display_name,role,password_hash,active,created_at FROM users WHERE email=?", email).Scan(&u.ID, &u.TenantID, &u.Email, &u.DisplayName, &role, &hash, &active, &u.CreatedAt)
+	if tenantID == "" {
+		return u, "", domain.ErrInvalid
+	}
+	err := s.QueryRow(ctx, "SELECT id,tenant_id,email,display_name,role,password_hash,active,created_at FROM users WHERE tenant_id=? AND email=?", tenantID, email).Scan(&u.ID, &u.TenantID, &u.Email, &u.DisplayName, &role, &hash, &active, &u.CreatedAt)
 	if err == sql.ErrNoRows {
 		return u, "", domain.ErrNotFound
 	}

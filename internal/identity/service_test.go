@@ -72,3 +72,32 @@ func TestCreateUserRejectsShortPasswordAndEmptyRole(t *testing.T) {
 		t.Fatalf("empty role=%v", err)
 	}
 }
+func TestLoginSelectsCurrentTenantUserNotForeignAccount(t *testing.T) {
+	s, tenantA := fixture(t)
+	svc := identity.New(s, time.Hour)
+	tenantB := domain.Tenant{ID: id.New(), Name: "Other Museum", Timezone: "Asia/Shanghai", CreatedAt: s.Now()}
+	if err := s.WithTx(context.Background(), func(ctx context.Context, tx *sql.Tx) error { return s.InsertTenant(ctx, tx, tenantB) }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.CreateUser(context.Background(), tenantA.ID, "shared@example.com", "A User", domain.RoleCurator, "aaa password"); err != nil {
+		t.Fatal(err)
+	}
+	bUser, err := svc.CreateUser(context.Background(), tenantB.ID, "shared@example.com", "B User", domain.RoleRegistrar, "bbb password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, token, err := svc.Login(context.Background(), tenantB.ID, "shared@example.com", "bbb password")
+	if err != nil || got.ID != bUser.ID {
+		t.Fatalf("login under tenantB should resolve to tenantB user, got=%+v err=%v", got, err)
+	}
+	if got.TenantID != tenantB.ID {
+		t.Fatalf("session tenant=%s want=%s", got.TenantID, tenantB.ID)
+	}
+	authed, err := svc.Authenticate(context.Background(), token)
+	if err != nil || authed.ID != bUser.ID || authed.TenantID != tenantB.ID {
+		t.Fatalf("auth under tenantB resolved=%+v err=%v", authed, err)
+	}
+	if _, _, err := svc.Login(context.Background(), tenantB.ID, "shared@example.com", "aaa password"); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("foreign tenant A password must not authenticate against tenantB, err=%v", err)
+	}
+}
